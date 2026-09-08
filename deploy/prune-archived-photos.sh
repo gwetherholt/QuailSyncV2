@@ -30,7 +30,7 @@
 
 set -uo pipefail
 
-LOGFILE="${LOGFILE:-/home/gwetherholt/quailsync/logs/photo-backup.log}"
+LOGFILE="${LOGFILE:-/home/gwetherholt/QuailSyncV2/logs/photo-backup.log}"
 
 log() {
     local line

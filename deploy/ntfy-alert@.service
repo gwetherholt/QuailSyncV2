@@ -1,0 +1,46 @@
+# QuailSync — generic "a unit failed" ntfy push, used as an OnFailure= target.
+#
+# This is the BACKSTOP alert path (KAN-55). The backup scripts alert for
+# themselves on every failure branch they can see; this unit covers what they
+# can't — the script being killed, crashing before its own alerting is set up,
+# hitting the systemd start timeout, or the unit failing to start at all
+# (missing binary, bad ExecStart, unreadable EnvironmentFile).
+#
+# Deliberately dependency-free: no repo checkout, no helper script, no shared
+# library. Anything it depended on could be the very thing that is broken. curl
+# and /bin/sh are all it needs.
+#
+# Usage — in the unit you want covered:
+#     OnFailure=ntfy-alert@%n.service
+# `%n` expands to the failing unit's full name, which arrives here as %i.
+#
+# Install:
+#   sudo cp ntfy-alert@.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#
+# Test it directly (should produce a push within a few seconds):
+#   sudo systemctl start ntfy-alert@test-alert.service
+#   journalctl -u ntfy-alert@test-alert.service -n 20
+
+[Unit]
+Description=Send an ntfy push reporting that %i failed
+# Never let this become an OnFailure loop.
+OnFailure=
+
+[Service]
+Type=oneshot
+
+# NTFY_TOPIC is required and has no default — an unset topic makes this exit
+# non-zero and log loudly rather than POSTing into the void. The Environment=
+# line below only supplies the server default; the EnvironmentFile after it
+# wins for anything it sets.
+Environment=NTFY_SERVER=https://ntfy.sh
+EnvironmentFile=-/etc/quailsync/photo-backup.env
+
+# Single-quoted so systemd hands the whole script to sh as one argument.
+# systemd expands ${NTFY_*} before sh sees it; an unset topic expands to empty
+# and is caught by the guard.
+ExecStart=/bin/sh -c 'if [ -z "${NTFY_TOPIC}" ]; then echo "NTFY_TOPIC is unset — cannot send failure alert for %i. Set it in /etc/quailsync/photo-backup.env." >&2; exit 1; fi; curl -fsS -m 15 -H "Title: QuailSync unit FAILED on %H" -H "Priority: urgent" -H "Tags: rotating_light" -d "systemd unit %i failed on %H. Its own alerting did not run, so this is the fallback. Inspect with: journalctl -u %i -n 50 --no-pager" "${NTFY_SERVER}/${NTFY_TOPIC}"'
+
+# Don't let a hung ntfy.sh keep the alert unit alive indefinitely.
+TimeoutStartSec=60

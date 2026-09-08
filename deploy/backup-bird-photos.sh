@@ -13,13 +13,20 @@
 # only invoked after verification passes and which independently re-verifies
 # the destination checksum before removing anything. See that script.
 #
-# Source path note: the Rust server's photo-upload handler writes JPEGs to
-# `bird_photos/` under its `/data` workdir (host side of the ./data:/data
+# Source path note: the Rust server's photo-upload handler DOES exist — it is
+# `upload_bird_photo` in crates/quailsync-server/src/routes/photos.rs. It writes
+# JPEGs to `bird_photos/` under its `/data` workdir (host side of the ./data:/data
 # docker volume), using history-keeping timestamped names like
 # `bird_{id}_{YYYYMMDD-HHMMSS}.jpg`. PHOTO_SRC_DIR below points at that dir;
 # the glob picks up the timestamped names unchanged. Adjust if your deployment
-# differs. A missing/empty source is treated as "nothing to do" — no delete,
-# no alert.
+# differs.
+#
+# A missing or EMPTY source directory is a FAILURE, not "nothing to do" (KAN-55).
+# The handler exists and birds are photographed regularly, so an empty source can
+# only mean the path is wrong. That exact misconfiguration — PHOTO_SRC_DIR still
+# pointing at the pre-rename ~/quailsync path — let this backup exit 0 every night
+# from Jun 15 to Sep 8 2026 with nothing archived and nobody told. Both cases now
+# push an ntfy alert and exit non-zero.
 #
 # Install: see quailsync-photo-backup.service / .timer in this directory.
 # =============================================================================
@@ -35,18 +42,29 @@ NTFY_SERVER="${NTFY_SERVER:-https://ntfy.sh}"
 NTFY_TOPIC="${NTFY_TOPIC:-quailsync-REPLACE-ME}"        # <-- set your topic
 
 # Source: the Pi-side photo directory (host side of the ./data:/data volume).
-PHOTO_SRC_DIR="${PHOTO_SRC_DIR:-/home/gwetherholt/quailsync/data/bird_photos}"
+# NOTE the capitalised QuailSyncV2 — the repo was renamed from ~/quailsync and
+# this default was not updated, which is what silently broke the backup (KAN-55).
+PHOTO_SRC_DIR="${PHOTO_SRC_DIR:-/home/gwetherholt/QuailSyncV2/data/bird_photos}"
 
 # Destination: the PC share. SHARE_MOUNT is the mount root used to detect an
 # unreachable/unmounted share; DEST_DIR is where archives are written under it.
 SHARE_MOUNT="${SHARE_MOUNT:-/mnt/pcshare}"
 DEST_DIR="${DEST_DIR:-/mnt/pcshare/quailsync-photo-backups}"
 
+# The share to mount at SHARE_MOUNT if it is not already mounted. Ironman's LAN
+# address is DHCP and moves; this is its stable Tailscale address (KAN-55).
+SHARE_UNC="${SHARE_UNC:-//100.102.228.80/QuailSyncSnapshots}"
+
+# Credentials file for the fallback explicit mount (root-owned, chmod 600,
+# lines: username=... / password=... / domain=...). Only used if mounting via
+# the fstab entry fails; see deploy/photo-backup.env.example.
+SMB_CREDENTIALS="${SMB_CREDENTIALS:-/etc/quailsync/smb-credentials}"
+
 # Local scratch space on the Pi for building the zip before it's copied.
 WORK_DIR="${WORK_DIR:-/var/tmp/quailsync-photo-backup}"
 
 # Run log (best-effort; also goes to journald when run via systemd).
-LOG_DIR="${LOG_DIR:-/home/gwetherholt/quailsync/logs}"
+LOG_DIR="${LOG_DIR:-/home/gwetherholt/QuailSyncV2/logs}"
 LOGFILE="${LOGFILE:-$LOG_DIR/photo-backup.log}"
 
 # Lock so two overnight runs never overlap.
@@ -110,11 +128,11 @@ fi
 
 log "===== Run start (stamp $STAMP) ====="
 
-# --- Step 0: source present? (empty/absent == nothing to do, no alert) -------
+# --- Step 0: source present? (absent == misconfiguration, alert and fail) ----
+# See the header note: an absent or empty source is never "nothing to do" here.
 
 if [[ ! -d "$PHOTO_SRC_DIR" ]]; then
-    log "Source dir '$PHOTO_SRC_DIR' does not exist — nothing to back up. Exiting 0."
-    exit 0
+    fail "source-missing" "photo source dir '$PHOTO_SRC_DIR' does not exist — PHOTO_SRC_DIR is wrong or the repo moved. Nothing has been backed up."
 fi
 
 mkdir -p "$WORK_DIR" || fail "workspace" "could not create work dir '$WORK_DIR'"
@@ -127,9 +145,8 @@ if ! ( cd "$PHOTO_SRC_DIR" && find . -type f -printf '%P\n' ) >"$MANIFEST" 2>>"$
 fi
 
 if [[ ! -s "$MANIFEST" ]]; then
-    log "Source dir is empty — nothing to back up. Exiting 0."
     rm -f "$MANIFEST"
-    exit 0
+    fail "source-empty" "photo source dir '$PHOTO_SRC_DIR' exists but contains no files — almost certainly the wrong path. Nothing has been backed up."
 fi
 FILE_COUNT="$(wc -l <"$MANIFEST" | tr -d ' ')"
 log "Found $FILE_COUNT file(s) to archive."
@@ -138,10 +155,43 @@ log "Found $FILE_COUNT file(s) to archive."
 # A down CIFS/NFS mount can leave a writable empty dir behind, which would let a
 # "successful" copy vanish. Require the mount to actually be mounted.
 
+# The systemd unit deliberately does NOT declare a hard dependency on the mount
+# unit: when it did, a dead mount failed the dependency, the script never ran,
+# and so its alerting never ran either (KAN-55). We mount it ourselves instead,
+# so every failure from here on is one WE report.
+mount_share() {
+    # `mount <mountpoint>` uses the /etc/fstab entry (which carries the share,
+    # credentials file and options). Unprivileged first in case fstab has the
+    # `user` option; then sudo -n, which needs the NOPASSWD sudoers line from
+    # deploy/photo-backup.env.example. Never prompts, never hangs.
+    if mount "$SHARE_MOUNT" >>"$LOGFILE" 2>&1; then return 0; fi
+    if command -v sudo >/dev/null 2>&1 && sudo -n mount "$SHARE_MOUNT" >>"$LOGFILE" 2>&1; then return 0; fi
+    # Last resort: mount the share explicitly, for a Pi whose fstab entry is
+    # missing or still points at the old DHCP address.
+    if command -v sudo >/dev/null 2>&1 && sudo -n mount -t cifs "$SHARE_UNC" "$SHARE_MOUNT" \
+            -o "credentials=$SMB_CREDENTIALS,uid=$(id -u),gid=$(id -g),vers=3.0" \
+            >>"$LOGFILE" 2>&1; then return 0; fi
+    return 1
+}
+
 if command -v mountpoint >/dev/null 2>&1; then
     if ! mountpoint -q "$SHARE_MOUNT"; then
-        fail "share-unreachable" "share mount '$SHARE_MOUNT' is not mounted"
+        log "Share '$SHARE_MOUNT' is not mounted — attempting to mount $SHARE_UNC ..."
+        mkdir -p "$SHARE_MOUNT" 2>/dev/null || true
+        if ! mount_share; then
+            fail "share-mount" "'$SHARE_MOUNT' is not mounted and mounting $SHARE_UNC failed (see $LOGFILE)"
+        fi
+        # Trust `mountpoint`, not mount's exit status — a CIFS mount can report
+        # success and still leave nothing usable behind.
+        if ! mountpoint -q "$SHARE_MOUNT"; then
+            fail "share-mount" "mount reported success but '$SHARE_MOUNT' is still not a mountpoint"
+        fi
+        log "Mounted $SHARE_UNC at $SHARE_MOUNT."
+    else
+        log "Share '$SHARE_MOUNT' already mounted."
     fi
+else
+    log "WARNING: 'mountpoint' not available — cannot confirm the share is mounted."
 fi
 if ! mkdir -p "$DEST_DIR" 2>>"$LOGFILE"; then
     fail "share-unreachable" "cannot create/access destination '$DEST_DIR' on the share"

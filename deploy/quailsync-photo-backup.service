@@ -5,27 +5,51 @@
 #   sudo cp backup-bird-photos.sh prune-archived-photos.sh /usr/local/bin/
 #   sudo chmod +x /usr/local/bin/backup-bird-photos.sh /usr/local/bin/prune-archived-photos.sh
 #   sudo cp quailsync-photo-backup.service quailsync-photo-backup.timer /etc/systemd/system/
+#   sudo cp ntfy-alert@.service /etc/systemd/system/
+#   sudo mkdir -p /etc/quailsync
+#   sudo cp photo-backup.env.example /etc/quailsync/photo-backup.env   # then edit it
+#   sudo chmod 600 /etc/quailsync/photo-backup.env
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now quailsync-photo-backup.timer
 #
 # Run once on demand (e.g. to test):   sudo systemctl start quailsync-photo-backup.service
 # Logs:                                journalctl -u quailsync-photo-backup -f
-#                                      (also /home/gwetherholt/quailsync/logs/photo-backup.log)
+#                                      (also /home/gwetherholt/QuailSyncV2/logs/photo-backup.log)
 #
-# Set NTFY_TOPIC and any paths via the script's variables, or override here with
-# Environment= lines (e.g. Environment=NTFY_TOPIC=my-secret-topic).
+# Configuration (NTFY_TOPIC, PHOTO_SRC_DIR, share paths) lives in
+# /etc/quailsync/photo-backup.env — see photo-backup.env.example. Every value
+# has a working default in the script except NTFY_TOPIC, which must be set or no
+# alert can be delivered.
 
 [Unit]
 Description=QuailSync overnight bird-photo backup (copy, verify, then prune)
 After=network-online.target
 Wants=network-online.target
-# Wait for the PC share to be mounted before running, and fail fast if it isn't.
-RequiresMountsFor=/mnt/pcshare
+
+# NO RequiresMountsFor=/mnt/pcshare here, deliberately (KAN-55).
+#
+# It used to be there, and it is why this backup died silently: the share
+# pointed at a stale DHCP address, so mnt-pcshare.mount failed, so THIS unit was
+# never started, so backup-bird-photos.sh — and every ntfy alert inside it —
+# never ran. A dependency that fails takes the alerting down with the job.
+#
+# The script now mounts the share itself and reports a mount failure as its own
+# failure, which keeps the alert path on the inside of the thing that can break.
+# OnFailure below covers the remaining case: the script dying before it can
+# alert for itself.
+OnFailure=ntfy-alert@%n.service
 
 [Service]
 Type=oneshot
 User=gwetherholt
+EnvironmentFile=-/etc/quailsync/photo-backup.env
 ExecStart=/usr/local/bin/backup-bird-photos.sh
+
+# The share can be slow to mount and the zip is CPU-bound on a Pi; without this
+# a long run would be killed by the default 90s start timeout and look like a
+# crash. 45 min is generous but finite — a genuinely wedged run still fails
+# (and so still fires OnFailure) rather than hanging until the next timer tick.
+TimeoutStartSec=45min
 # Be gentle on the Pi while zipping/checksumming.
 Nice=10
 IOSchedulingClass=idle
