@@ -496,6 +496,10 @@ curl -s http://localhost:3000/api/alerts/active | jq
 3. Revert `BACKUP_DIR` and re-run normally. The script POSTs `/api/alerts/resolve` on success.
 4. Within 30 seconds the bell badge clears (next foreground poll picks up the auto-resolve).
 
+**Ironman's address is Tailscale, not LAN** — the backup scripts SSH to Ironman at `100.102.228.80`, its Tailscale address. Ironman's LAN address is DHCP-assigned and *does* move: a Wi-Fi reset in Aug 2026 shifted it off the hardcoded `192.168.0.228` and every off-device backup failed silently for three weeks (KAN-55). Never substitute a `192.168.x.x` address in `SSH_HOST`, the SMB `fstab` entry, or anything else that has to find Ironman unattended. The same rule applies to the CIFS mount used by the photo backup.
+
+**Shell scripts are mode 755 and LF** — CI fails any tracked `*.sh` that loses its executable bit or picks up CRLF line endings. Both are silent killers on the Pi: cron logs `Permission denied`, and a CRLF shebang gives `bad interpreter`. Commits made from Windows used to strip the exec bit (`core.fileMode=false`); `.gitattributes` and the `shell-scripts` CI job now block both. If you do hit it: `git update-index --chmod=+x <path>`.
+
 **Why `sqlite3 .backup` instead of `cp`** — copying a live SQLite file is unsafe; a write in flight produces a corrupt copy. The `.backup` command takes a consistent snapshot while the server keeps writing.
 
 **Retention summary** — 7 days of nightly snapshots on SMB, 7 days of app-generated backups locally (pruned weekly), 14 days of systemd journal, dangling Docker images cleared weekly.

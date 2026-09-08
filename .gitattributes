@@ -1,0 +1,8 @@
+# Shell scripts run on the Raspberry Pi. A CRLF shebang makes the kernel fail
+# with "bad interpreter: No such file or directory", so pin them to LF no matter
+# which machine commits them. Companion to the exec-bit check in CI (KAN-55).
+*.sh text eol=lf
+
+# systemd units are parsed on Linux too; keep them LF for the same reason.
+*.service text eol=lf
+*.timer   text eol=lf

@@ -41,6 +41,47 @@ jobs:
               - '*.md'
               - 'scripts/**'
 
+  # Guard for KAN-55: the Aug 2026 "Refactor code structure" commit came from
+  # Windows (core.fileMode=false), which stripped the executable bit off the
+  # backup scripts. Cron then failed with "Permission denied" every night for
+  # two weeks with nothing to show for it. Runs unconditionally and needs no
+  # toolchain, so it can never be skipped by the paths filter.
+  shell-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every tracked *.sh must have the executable bit
+        run: |
+          offenders="$(git ls-files -s '*.sh' | grep -v '^100755' || true)"
+          if [ -n "$offenders" ]; then
+            echo "::error::These tracked shell scripts are missing the executable bit:"
+            echo "$offenders"
+            echo
+            echo "Fix with:  git update-index --chmod=+x <path>"
+            exit 1
+          fi
+          echo "All tracked *.sh are mode 100755."
+      - name: Every tracked *.sh must be LF-only
+        run: |
+          CR=$(printf '\015')
+          offenders=""
+          for f in $(git ls-files '*.sh'); do
+            if LC_ALL=C grep -qU "$CR" "$f"; then offenders="$offenders $f"; fi
+          done
+          if [ -n "$offenders" ]; then
+            echo "::error::CRLF line endings found in:$offenders"
+            echo "A CRLF shebang is unrunnable on the Pi. See .gitattributes."
+            exit 1
+          fi
+          echo "All tracked *.sh are LF-only."
+      - name: Shell syntax check
+        run: |
+          rc=0
+          for f in $(git ls-files '*.sh'); do
+            bash -n "$f" || rc=1
+          done
+          exit $rc
+
   check:
     needs: changes
     if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.docker == 'true'

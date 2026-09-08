@@ -14,13 +14,17 @@ LOGFILE="/var/log/quailsync-backup.log"
 ALERT_URL="http://localhost:3000/api/alerts"
 
 # SSH target (Windows machine "Ironman")
+# Ironman's LAN address is DHCP-assigned and DOES move — a Wi-Fi reset in
+# Aug 2026 silently shifted it off 192.168.0.228 and killed every off-device
+# backup for three weeks (KAN-55). Always use the Tailscale address, which is
+# stable for the life of the machine's tailnet enrolment.
 SSH_USER="Georgia"
-SSH_HOST="192.168.0.228"
+SSH_HOST="100.102.228.80"   # Ironman, Tailscale — do NOT replace with a LAN IP
 SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new"
 REMOTE_DIR="/cygdrive/c/QuailSyncSnapshots/nightly"
 # NOTE: If using Windows OpenSSH (not Cygwin), the path format is:
 # REMOTE_DIR="C:/QuailSyncSnapshots/nightly"
-# Test with: ssh Georgia@192.168.0.228 "ls C:/QuailSyncSnapshots/"
+# Test with: ssh Georgia@100.102.228.80 "ls C:/QuailSyncSnapshots/"
 # and adjust REMOTE_DIR to whichever format works.
 
 # Local backup (cheap insurance against SSH/network failures)

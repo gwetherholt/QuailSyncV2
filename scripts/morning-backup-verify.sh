@@ -12,7 +12,9 @@ LOGFILE="/var/log/quailsync-backup.log"
 ALERT_URL="http://localhost:3000/api/alerts"
 
 SSH_USER="Georgia"
-SSH_HOST="192.168.0.228"
+# Ironman's LAN address is DHCP and moves; use the stable Tailscale address.
+# See the note in nightly-backup.sh (KAN-55).
+SSH_HOST="100.102.228.80"   # Ironman, Tailscale — do NOT replace with a LAN IP
 SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new"
 REMOTE_DIR="/cygdrive/c/QuailSyncSnapshots/nightly"
 # NOTE: Adjust REMOTE_DIR path format to match nightly-backup.sh
