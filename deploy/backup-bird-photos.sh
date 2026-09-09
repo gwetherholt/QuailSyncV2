@@ -94,18 +94,39 @@ log() {
     echo "$line" >>"$LOGFILE" 2>/dev/null || true
 }
 
+# --- ntfy alerting -----------------------------------------------------------
+# Shared implementation: scripts/lib/ntfy.sh in the repo, installed to
+# /usr/local/lib/quailsync/ntfy.sh alongside this script (which lives in
+# /usr/local/bin and so cannot reach the repo copy).
+#
+# If it cannot be found we define a minimal inline push rather than run with no
+# alerting at all. Losing the alert path is the precise failure this ticket
+# exists to prevent, so the last-resort path deliberately depends on nothing
+# but curl (KAN-55).
+_qs_ntfy_lib=""
+for _qs_c in "${QS_NTFY_LIB:-}" \
+             "$SCRIPT_DIR/../scripts/lib/ntfy.sh" \
+             /usr/local/lib/quailsync/ntfy.sh; do
+    if [[ -n "$_qs_c" && -r "$_qs_c" ]]; then _qs_ntfy_lib="$_qs_c"; break; fi
+done
+if [[ -n "$_qs_ntfy_lib" ]]; then
+    # shellcheck source=../scripts/lib/ntfy.sh
+    . "$_qs_ntfy_lib"
+else
+    log "WARNING: scripts/lib/ntfy.sh not found — using inline fallback push."
+    ntfy_push() {
+        curl -fsS -m 15 -H "Title: $2" -H "Priority: $1" -d "$3" \
+            "${NTFY_SERVER:-https://ntfy.sh}/${NTFY_TOPIC:-}" >/dev/null 2>&1 \
+            || log "UNDELIVERED ALERT: [$2] $3"
+        return 0
+    }
+fi
+
 notify() {
-    # Send a failure push. If the push itself fails (e.g. no network), record
-    # that locally so there's still a trace on the Pi.
+    # Send a failure push. If the push itself fails (e.g. no network), the
+    # helper records it in $LOGFILE so there's still a trace on the Pi.
     local msg="$1"
-    if ! curl -fsS -m 15 \
-            -H "Title: QuailSync photo backup FAILED ($HOST)" \
-            -H "Priority: high" \
-            -H "Tags: rotating_light" \
-            -d "$msg" \
-            "$NTFY_SERVER/$NTFY_TOPIC" >/dev/null 2>&1; then
-        log "NTFY SEND FAILED — alert could not be delivered. Message was: $msg"
-    fi
+    ntfy_push high "QuailSync photo backup FAILED ($HOST)" "$msg" || true
 }
 
 # fail <step> <message>: log, alert (step-specific), and exit non-zero WITHOUT

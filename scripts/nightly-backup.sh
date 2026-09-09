@@ -39,8 +39,51 @@ DATE=$(date +%Y-%m-%d)
 TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
 BACKUP_FILENAME="quailsync-${DATE}.db.gz"
 
+# --- ntfy alerting -----------------------------------------------------------
+# Shared implementation: scripts/lib/ntfy.sh, also installed to
+# /usr/local/lib/quailsync/ntfy.sh for copies that run outside the repo.
+#
+# If it cannot be found we define a minimal inline push rather than run with no
+# alerting at all. Losing the alert path is the precise failure this ticket
+# exists to prevent, so the last-resort path deliberately depends on nothing
+# but curl (KAN-55).
+_qs_ntfy_lib=""
+for _qs_c in "${QS_NTFY_LIB:-}" \
+             "$(dirname "${BASH_SOURCE[0]}")/lib/ntfy.sh" \
+             /usr/local/lib/quailsync/ntfy.sh; do
+    if [[ -n "$_qs_c" && -r "$_qs_c" ]]; then _qs_ntfy_lib="$_qs_c"; break; fi
+done
+if [[ -n "$_qs_ntfy_lib" ]]; then
+    # shellcheck source=lib/ntfy.sh
+    . "$_qs_ntfy_lib"
+else
+    echo "WARNING: scripts/lib/ntfy.sh not found — using inline fallback push." >&2
+    ntfy_push() {
+        curl -fsS -m 15 -H "Title: $2" -H "Priority: $1" -d "$3" \
+            "${NTFY_SERVER:-https://ntfy.sh}/${NTFY_TOPIC:-}" >/dev/null 2>&1 \
+            || echo "UNDELIVERED ALERT: [$2] $3" >&2
+        return 0
+    }
+fi
+
+# Every line logged at ERROR also pushes to ntfy. Wiring it into log() rather
+# than bolting a push onto each failure branch makes it structural: an ERROR
+# line that reaches this log CANNOT exist without a push having been attempted,
+# including ERROR lines added later. Previously these lines went to
+# /var/log/quailsync-backup.log and nowhere else, which is how a dead backup
+# went unnoticed for three weeks (KAN-55).
 log() {
-    echo "${TIMESTAMP} [BACKUP] $1" | tee -a "$LOGFILE"
+    local msg="$1"
+    echo "${TIMESTAMP} [BACKUP] $msg" | tee -a "$LOGFILE"
+    case "$msg" in
+        ERROR:*)
+            ntfy_push urgent "QuailSync nightly DB backup FAILED ($(hostname 2>/dev/null || echo pi))" \
+                "$msg (host $(hostname 2>/dev/null || echo pi), $(date '+%Y-%m-%d %H:%M')). The DB has NOT been backed up off-device tonight." || true
+            ;;
+    esac
+    # Must return 0: under `set -e` a non-zero return from log() would abort the
+    # script at the log line itself, losing the cleanup that follows.
+    return 0
 }
 
 alert() {
