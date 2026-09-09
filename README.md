@@ -450,11 +450,17 @@ Three shell scripts in `scripts/` keep the Pi's data safe and the disk healthy. 
 
 | Script | Cron | What it does |
 | --- | --- | --- |
-| `nightly-backup.sh` | `0 2 * * *` | Hot SQLite `.backup` of `quailsync.db` → gzipped to `/mnt/pc-snapshots/nightly/quailsync-YYYY-MM-DD.db.gz`. Verifies size + `gunzip -t`. Prunes files older than 7 days. |
-| `morning-backup-verify.sh` | `0 8 * * *` | Deadman switch — alerts if today's backup file is missing or older than 12 hours. |
+| `nightly-backup.sh` | `0 2 * * *` | Hot SQLite `.backup` of `quailsync.db` → gzipped, rsynced over SSH to Ironman at `C:\QuailSyncSnapshots\nightly\quailsync-YYYY-MM-DD.db.gz`, plus a local copy. Prunes DB snapshots older than 7 days. Then rsyncs `~/trailcam` (originals, annotated, and the trained YOLO weights) to `C:\QuailSyncSnapshots\trailcam\` — incremental, and **never pruned at either end**. |
+| `morning-backup-verify.sh` | `0 8 * * *` | Deadman switch — for each backup type (DB, bird photos, trail cam) checks the age of the **newest** file on Ironman and fails if it exceeds 48h. |
 | `weekly-cleanup.sh` | `0 3 * * 0` | Truncates Docker JSON logs >100 MB, deletes app-generated backups in `~/QuailSyncV2/backups/` older than 7 days, runs `docker image prune`, `journalctl --vacuum-time=14d`, and `apt clean`. |
 
-**Notifications** go to the QuailSync server's `/api/alerts` endpoint and surface in the Android app via the Dashboard bell icon (no third-party service required). Each script POSTs to `http://localhost:3000/api/alerts` on failure and to `/api/alerts/resolve` on a successful run, so a recovered run auto-clears any prior failure alert. Curl uses `--max-time 10`; if the server is unreachable, the script logs and continues — it does not re-fail on notify error.
+**Notifications go two ways, deliberately.** Every failure POSTs to the QuailSync server's `/api/alerts` endpoint (surfacing in the Android app's Dashboard bell icon) *and* pushes to ntfy. The bell is convenient; ntfy is the one that still reaches you when the Pi's server is down or the network is broken, which is exactly when a backup fails. Neither path can fail the backup — an undeliverable alert is logged and the script continues.
+
+ntfy config lives in `/etc/quailsync/photo-backup.env` (see `deploy/photo-backup.env.example`), which is read both by systemd via `EnvironmentFile=` and by the cron scripts via `scripts/lib/ntfy.sh`. `NTFY_TOPIC` is a bearer secret — anyone who knows the topic can read your alerts — so it is never committed.
+
+**Every `ERROR:` line pushes.** The push is wired into each script's `log()` function rather than onto individual failure branches, so an `ERROR:` line cannot be written without an alert being attempted — including ones added later. This is the fix for the root cause in KAN-55: `morning-backup-verify.sh` logged `ERROR` daily for two weeks and told nobody.
+
+A systemd-level failure that kills a script *before* its own alerting runs is covered separately by `deploy/ntfy-alert@.service`, wired up as `OnFailure=`.
 
 | Script | alert_key | Severity | Notifies on |
 | --- | --- | --- | --- |
@@ -502,7 +508,9 @@ curl -s http://localhost:3000/api/alerts/active | jq
 
 **Why `sqlite3 .backup` instead of `cp`** — copying a live SQLite file is unsafe; a write in flight produces a corrupt copy. The `.backup` command takes a consistent snapshot while the server keeps writing.
 
-**Retention summary** — 7 days of nightly snapshots on SMB, 7 days of app-generated backups locally (pruned weekly), 14 days of systemd journal, dangling Docker images cleared weekly.
+**Retention summary** — 7 days of nightly DB snapshots on Ironman, 3 days of local DB copies on the Pi, 7 days of app-generated backups locally (pruned weekly), 14 days of systemd journal, dangling Docker images cleared weekly.
+
+**Trail cam files are never pruned**, at either end — retention there is an open decision, not an oversight. Ironman will accumulate every trail cam file indefinitely (620+ as of Sep 2026, growing with each SpyPoint sync). Bird photos are the opposite: `prune-archived-photos.sh` deletes the Pi-side copies, but only after the archive on the share has been independently re-verified by checksum.
 
 ---
 
