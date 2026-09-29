@@ -1415,7 +1415,7 @@ async fn clutch_with_zero_eggs() {
         .send()
         .await
         .unwrap();
-    assert_ne!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

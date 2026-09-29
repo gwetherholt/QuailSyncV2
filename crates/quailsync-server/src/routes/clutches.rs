@@ -9,10 +9,37 @@ use std::collections::HashMap;
 use crate::db::helpers::*;
 use crate::state::{acquire_db, db_error, AppState};
 
+/// Egg counts must nest: at least one egg set, fertile <= set, and hatched <=
+/// fertile (or <= set when fertility was never recorded).
+fn validate_counts(
+    eggs_set: u32,
+    eggs_fertile: Option<u32>,
+    eggs_hatched: Option<u32>,
+) -> Result<(), &'static str> {
+    if eggs_set < 1 {
+        return Err("eggs_set must be at least 1");
+    }
+    if let Some(fertile) = eggs_fertile {
+        if fertile > eggs_set {
+            return Err("eggs_fertile cannot exceed eggs_set");
+        }
+    }
+    match (eggs_fertile, eggs_hatched) {
+        (Some(fertile), Some(hatched)) if hatched > fertile => {
+            Err("eggs_hatched cannot exceed eggs_fertile")
+        }
+        (None, Some(hatched)) if hatched > eggs_set => Err("eggs_hatched cannot exceed eggs_set"),
+        _ => Ok(()),
+    }
+}
+
 pub(crate) async fn create_clutch(
     State(state): State<AppState>,
     Json(body): Json<CreateClutch>,
 ) -> impl IntoResponse {
+    if let Err(msg) = validate_counts(body.eggs_set, body.eggs_fertile, body.eggs_hatched) {
+        return (StatusCode::BAD_REQUEST, msg).into_response();
+    }
     let expected = body.set_date + chrono::Duration::days(17);
     let conn = acquire_db(&state);
     if let Err(e) = conn.execute(
@@ -204,28 +231,47 @@ pub(crate) async fn update_clutch(
     Json(body): Json<UpdateClutch>,
 ) -> impl IntoResponse {
     let conn = acquire_db(&state);
-    let exists: bool = conn
-        .query_row(
-            "SELECT COUNT(*) FROM clutches WHERE id = ?1",
-            params![id],
-            |row| row.get::<_, i64>(0),
-        )
-        .map(|c| c > 0)
-        .unwrap_or(false);
-    if !exists {
-        return (StatusCode::NOT_FOUND, Json(None::<ClutchDetail>)).into_response();
+    // One transaction for the whole update: validation reads the stored
+    // counts, and every field write lands together or not at all.
+    let tx = match conn.unchecked_transaction() {
+        Ok(t) => t,
+        Err(e) => return db_error(e),
+    };
+    let stored: (u32, Option<u32>, Option<u32>) = match tx.query_row(
+        "SELECT eggs_set, eggs_fertile, eggs_hatched FROM clutches WHERE id = ?1",
+        params![id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ) {
+        Ok(counts) => counts,
+        Err(rusqlite::Error::QueryReturnedNoRows) => {
+            return (StatusCode::NOT_FOUND, Json(None::<ClutchDetail>)).into_response()
+        }
+        Err(e) => return db_error(e),
+    };
+
+    // Validate the counts as they will be after this update, so a partial
+    // body can't slip past by leaving the conflicting field unmentioned.
+    let eggs_set = body.eggs_set.unwrap_or(stored.0);
+    let eggs_fertile = body.eggs_fertile.or(stored.1);
+    let eggs_hatched = body.eggs_hatched.or(stored.2);
+    if let Err(msg) = validate_counts(eggs_set, eggs_fertile, eggs_hatched) {
+        return (StatusCode::BAD_REQUEST, msg).into_response();
     }
 
     macro_rules! update_field {
         ($field:expr, $sql:expr) => {
             if let Some(val) = $field {
-                if let Err(e) = conn.execute($sql, params![val, id]) {
+                if let Err(e) = tx.execute($sql, params![val, id]) {
                     return db_error(e);
                 }
             }
         };
     }
 
+    update_field!(
+        body.eggs_set,
+        "UPDATE clutches SET eggs_set = ?1 WHERE id = ?2"
+    );
     update_field!(
         body.eggs_fertile,
         "UPDATE clutches SET eggs_fertile = ?1 WHERE id = ?2"
@@ -234,25 +280,17 @@ pub(crate) async fn update_clutch(
         body.eggs_hatched,
         "UPDATE clutches SET eggs_hatched = ?1 WHERE id = ?2"
     );
-    if let Some(ref status) = body.status {
-        if let Err(e) = conn.execute(
-            "UPDATE clutches SET status = ?1 WHERE id = ?2",
-            params![clutch_status_to_str(status), id],
-        ) {
-            return db_error(e);
-        }
-    }
-    if let Some(ref notes) = body.notes {
-        if let Err(e) = conn.execute(
-            "UPDATE clutches SET notes = ?1 WHERE id = ?2",
-            params![notes, id],
-        ) {
-            return db_error(e);
-        }
-    }
+    update_field!(
+        body.status.as_ref().map(clutch_status_to_str),
+        "UPDATE clutches SET status = ?1 WHERE id = ?2"
+    );
+    update_field!(
+        body.notes.as_ref(),
+        "UPDATE clutches SET notes = ?1 WHERE id = ?2"
+    );
     if let Some(ref set_date) = body.set_date {
         let expected = *set_date + chrono::Duration::days(17);
-        if let Err(e) = conn.execute(
+        if let Err(e) = tx.execute(
             "UPDATE clutches SET set_date = ?1, expected_hatch_date = ?2 WHERE id = ?3",
             params![set_date.to_string(), expected.to_string(), id],
         ) {
@@ -275,13 +313,12 @@ pub(crate) async fn update_clutch(
         body.eggs_damaged,
         "UPDATE clutches SET eggs_damaged = ?1 WHERE id = ?2"
     );
-    if let Some(ref hatch_notes) = body.hatch_notes {
-        if let Err(e) = conn.execute(
-            "UPDATE clutches SET hatch_notes = ?1 WHERE id = ?2",
-            params![hatch_notes, id],
-        ) {
-            return db_error(e);
-        }
+    update_field!(
+        body.hatch_notes.as_ref(),
+        "UPDATE clutches SET hatch_notes = ?1 WHERE id = ?2"
+    );
+    if let Err(e) = tx.commit() {
+        return db_error(e);
     }
 
     // Answer with ClutchDetail, exactly as create_clutch and get_clutch do

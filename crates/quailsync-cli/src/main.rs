@@ -943,6 +943,7 @@ async fn cmd_clutch_update(
     };
 
     let body = UpdateClutch {
+        eggs_set: None,
         eggs_fertile: fertile,
         eggs_hatched: hatched,
         status,

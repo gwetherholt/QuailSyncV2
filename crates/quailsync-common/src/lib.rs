@@ -414,6 +414,7 @@ pub struct PhotoUploadResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateClutch {
+    pub eggs_set: Option<u32>,
     pub eggs_fertile: Option<u32>,
     pub eggs_hatched: Option<u32>,
     pub status: Option<ClutchStatus>,

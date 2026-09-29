@@ -182,8 +182,22 @@ class ClutchViewModel(application: Application) : AndroidViewModel(application) 
         return try { api.createClutch(request); true } catch (e: Exception) { Log.e("QuailSync", "Create clutch failed", e); false }
     }
 
-    suspend fun updateClutch(id: Int, request: UpdateClutchRequest): Boolean {
-        return try { api.updateClutch(id, request); true } catch (e: Exception) { Log.e("QuailSync", "Update clutch failed", e); false }
+    /**
+     * Returns null on success, otherwise a message to show the user. A 400
+     * carries the server's plain-text reason (e.g. "eggs_fertile cannot exceed
+     * eggs_set"), which is surfaced as-is so a rejected count isn't silent.
+     */
+    suspend fun updateClutch(id: Int, request: UpdateClutchRequest): String? {
+        return try {
+            api.updateClutch(id, request); null
+        } catch (e: retrofit2.HttpException) {
+            Log.e("QuailSync", "Update clutch failed", e)
+            val reason = if (e.code() == 400) e.response()?.errorBody()?.string()?.takeIf { it.isNotBlank() } else null
+            reason ?: "Update failed (HTTP ${e.code()})"
+        } catch (e: Exception) {
+            Log.e("QuailSync", "Update clutch failed", e)
+            "Update failed — check connection"
+        }
     }
 
     suspend fun createChickGroup(request: CreateChickGroupRequest): Boolean {
@@ -794,6 +808,7 @@ fun CandlingDialog(clutch: Clutch, viewModel: ClutchViewModel, onDismiss: () -> 
     var fertile by remember { mutableStateOf(clutch.totalEggs?.toString() ?: "") }
     var notes by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     AlertDialog(
@@ -805,18 +820,20 @@ fun CandlingDialog(clutch: Clutch, viewModel: ClutchViewModel, onDismiss: () -> 
                 OutlinedTextField(value = fertile, onValueChange = { fertile = it.filter { c -> c.isDigit() } }, label = { Text("Fertile eggs") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes (optional)") }, modifier = Modifier.fillMaxWidth())
+                ErrorText(error)
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     saving = true
+                    error = null
                     scope.launch {
                         val count = fertile.toIntOrNull() ?: 0
-                        val ok = viewModel.updateClutch(clutch.id, UpdateClutchRequest(
+                        val err = viewModel.updateClutch(clutch.id, UpdateClutchRequest(
                             eggsFertile = count, notes = notes.ifBlank { null },
                         ))
-                        if (ok) onSuccess(count) else saving = false
+                        if (err == null) onSuccess(count) else { error = err; saving = false }
                     }
                 },
                 enabled = (fertile.toIntOrNull() ?: -1) >= 0 && !saving,
@@ -840,6 +857,7 @@ fun RecordHatchDialog(clutch: Clutch, viewModel: ClutchViewModel, onDismiss: () 
     var damaged by remember { mutableStateOf("0") }
     var hatchNotes by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     AlertDialog(
@@ -863,21 +881,23 @@ fun RecordHatchDialog(clutch: Clutch, viewModel: ClutchViewModel, onDismiss: () 
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
                 }
                 OutlinedTextField(value = hatchNotes, onValueChange = { hatchNotes = it }, label = { Text("Notes (optional)") }, modifier = Modifier.fillMaxWidth())
+                ErrorText(error)
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     saving = true
+                    error = null
                     scope.launch {
                         val count = hatched.toIntOrNull() ?: 0
-                        val ok = viewModel.updateClutch(clutch.id, UpdateClutchRequest(
+                        val err = viewModel.updateClutch(clutch.id, UpdateClutchRequest(
                             eggsHatched = count, status = "Hatched",
                             eggsStillborn = stillborn.toIntOrNull(), eggsQuit = quit.toIntOrNull(),
                             eggsInfertile = infertile.toIntOrNull(), eggsDamaged = damaged.toIntOrNull(),
                             hatchNotes = hatchNotes.ifBlank { null },
                         ))
-                        if (ok) onSuccess(count) else saving = false
+                        if (err == null) onSuccess(count) else { error = err; saving = false }
                     }
                 },
                 enabled = (hatched.toIntOrNull() ?: -1) >= 0 && !saving,
@@ -1257,12 +1277,14 @@ private fun effectiveHatchDate(clutch: Clutch): LocalDate? {
 @Composable
 fun EditClutchDialog(clutch: Clutch, viewModel: ClutchViewModel, onDismiss: () -> Unit, onSuccess: () -> Unit) {
     var setDate by remember { mutableStateOf(clutch.setDate ?: "") }
+    var eggsSet by remember { mutableStateOf(clutch.totalEggs?.toString() ?: "") }
     var eggsFertile by remember { mutableStateOf(clutch.totalFertile?.toString() ?: "") }
     var eggsHatched by remember { mutableStateOf(clutch.totalHatched?.toString() ?: "") }
     var status by remember { mutableStateOf(clutch.status ?: "Incubating") }
     var notes by remember { mutableStateOf(clutch.notes ?: "") }
     var statusExpanded by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     // Calculate expected hatch date from set date
@@ -1302,25 +1324,30 @@ fun EditClutchDialog(clutch: Clutch, viewModel: ClutchViewModel, onDismiss: () -
                     }
                 }
 
+                OutlinedTextField(value = eggsSet, onValueChange = { eggsSet = it.filter { c -> c.isDigit() } }, label = { Text("Eggs set") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = eggsFertile, onValueChange = { eggsFertile = it.filter { c -> c.isDigit() } }, label = { Text("Fertile eggs") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = eggsHatched, onValueChange = { eggsHatched = it.filter { c -> c.isDigit() } }, label = { Text("Hatched count") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth())
+                ErrorText(error)
             }
         },
         confirmButton = {
             Button(onClick = {
                 saving = true
+                error = null
                 scope.launch {
-                    val ok = viewModel.updateClutch(clutch.id, UpdateClutchRequest(
+                    val err = viewModel.updateClutch(clutch.id, UpdateClutchRequest(
                         setDate = setDate.ifBlank { null },
+                        eggsSet = eggsSet.toIntOrNull(),
                         eggsFertile = eggsFertile.toIntOrNull(), eggsHatched = eggsHatched.toIntOrNull(),
                         status = status, notes = notes.ifBlank { null },
                     ))
-                    if (ok) onSuccess() else saving = false
+                    if (err == null) onSuccess() else { error = err; saving = false }
                 }
-            }, enabled = !saving, colors = ButtonDefaults.buttonColors(containerColor = SageGreen)) { Text(if (saving) "Saving..." else "Save") }
+            }, enabled = (eggsSet.toIntOrNull() ?: 0) > 0 && !saving, colors = ButtonDefaults.buttonColors(containerColor = SageGreen)) { Text(if (saving) "Saving..." else "Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
@@ -1396,6 +1423,11 @@ fun EditChickGroupDialog(group: ChickGroupDto, brooders: List<Brooder>, onDismis
 // =====================================================================
 // Shared composables
 // =====================================================================
+
+/** Inline error line for the clutch dialogs; renders nothing when [message] is null. */
+@Composable fun ErrorText(message: String?) {
+    if (message != null) Text(message, style = MaterialTheme.typography.bodySmall, color = AlertRed)
+}
 
 @Composable fun ClutchStatusBadge(status: String?, isHatching: Boolean) {
     val displayStatus = when { isHatching -> "Hatching!"; status != null -> status.replaceFirstChar { it.uppercase() }; else -> "Unknown" }

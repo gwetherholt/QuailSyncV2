@@ -4992,3 +4992,149 @@ mod photo_upload_contract_tests {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Clutch egg counts: editable eggs_set, validated against fertile/hatched
+// ---------------------------------------------------------------------------
+
+async fn put_clutch(
+    client: &reqwest::Client,
+    base: &str,
+    id: i64,
+    body: serde_json::Value,
+) -> reqwest::Response {
+    client
+        .put(format!("{base}/api/clutches/{id}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn get_clutch_json(base: &str, id: i64) -> serde_json::Value {
+    reqwest::get(format!("{base}/api/clutches/{id}"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn update_clutch_eggs_set_persists() {
+    let base = spawn_test_server().await;
+    let client = client();
+    let id = seed_clutch(&base, &client, None).await;
+
+    let resp = put_clutch(&client, &base, id, serde_json::json!({"eggs_set": 30})).await;
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["eggs_set"], 30);
+
+    assert_eq!(get_clutch_json(&base, id).await["eggs_set"], 30);
+}
+
+#[tokio::test]
+async fn create_clutch_rejects_fertile_above_set() {
+    let base = spawn_test_server().await;
+    let resp = client()
+        .post(format!("{base}/api/clutches"))
+        .json(&serde_json::json!({
+            "breeding_group_id": null, "lineage_id": null, "eggs_set": 10,
+            "eggs_fertile": 11, "eggs_hatched": null, "set_date": "2026-06-01",
+            "status": "Incubating", "notes": null,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    assert_eq!(
+        resp.text().await.unwrap(),
+        "eggs_fertile cannot exceed eggs_set"
+    );
+}
+
+#[tokio::test]
+async fn update_clutch_rejects_fertile_above_stored_set_and_leaves_row_unchanged() {
+    let base = spawn_test_server().await;
+    let client = client();
+    let id = seed_clutch(&base, &client, None).await; // eggs_set = 12
+    let before = get_clutch_json(&base, id).await;
+
+    // notes rides along to prove nothing in the body is written on a 400.
+    let resp = put_clutch(
+        &client,
+        &base,
+        id,
+        serde_json::json!({"eggs_fertile": 13, "notes": "should not persist"}),
+    )
+    .await;
+    assert_eq!(resp.status(), 400);
+    assert_eq!(
+        resp.text().await.unwrap(),
+        "eggs_fertile cannot exceed eggs_set"
+    );
+
+    assert_eq!(get_clutch_json(&base, id).await, before);
+}
+
+#[tokio::test]
+async fn update_clutch_rejects_lowering_set_below_stored_fertile() {
+    let base = spawn_test_server().await;
+    let client = client();
+    let id = seed_clutch(&base, &client, None).await; // eggs_set = 12
+    let resp = put_clutch(&client, &base, id, serde_json::json!({"eggs_fertile": 10})).await;
+    assert_eq!(resp.status(), 200);
+
+    let resp = put_clutch(&client, &base, id, serde_json::json!({"eggs_set": 8})).await;
+    assert_eq!(resp.status(), 400);
+    assert_eq!(
+        resp.text().await.unwrap(),
+        "eggs_fertile cannot exceed eggs_set"
+    );
+    let after = get_clutch_json(&base, id).await;
+    assert_eq!(after["eggs_set"], 12);
+    assert_eq!(after["eggs_fertile"], 10);
+}
+
+#[tokio::test]
+async fn update_clutch_rejects_hatched_above_fertile() {
+    let base = spawn_test_server().await;
+    let client = client();
+    let id = seed_clutch(&base, &client, None).await; // eggs_set = 12
+    let resp = put_clutch(
+        &client,
+        &base,
+        id,
+        serde_json::json!({"eggs_fertile": 9, "eggs_hatched": 10}),
+    )
+    .await;
+    assert_eq!(resp.status(), 400);
+    assert_eq!(
+        resp.text().await.unwrap(),
+        "eggs_hatched cannot exceed eggs_fertile"
+    );
+}
+
+#[tokio::test]
+async fn update_clutch_notes_only_succeeds_with_consistent_counts() {
+    let base = spawn_test_server().await;
+    let client = client();
+    let id = seed_clutch(&base, &client, None).await; // eggs_set = 12
+    let resp = put_clutch(
+        &client,
+        &base,
+        id,
+        serde_json::json!({"eggs_fertile": 10, "eggs_hatched": 8}),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+
+    let resp = put_clutch(&client, &base, id, serde_json::json!({"notes": "candled"})).await;
+    assert_eq!(resp.status(), 200);
+    let after = get_clutch_json(&base, id).await;
+    assert_eq!(after["notes"], "candled");
+    assert_eq!(after["eggs_set"], 12);
+    assert_eq!(after["eggs_fertile"], 10);
+    assert_eq!(after["eggs_hatched"], 8);
+}

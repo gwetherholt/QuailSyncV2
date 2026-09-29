@@ -213,6 +213,7 @@ data class CreateClutchRequest(
 )
 
 data class UpdateClutchRequest(
+    @SerializedName("eggs_set") val eggsSet: Int? = null,
     @SerializedName("eggs_fertile") val eggsFertile: Int? = null,
     @SerializedName("eggs_hatched") val eggsHatched: Int? = null,
     @SerializedName("status") val status: String? = null,
