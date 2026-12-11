@@ -66,6 +66,24 @@ services:
       - prometheus
     restart: always
 
+  # Home hub: Home Assistant collects household devices (pet feeders, litter
+  # box) plus QuailSync and GroundTruth signals in one place, so alerts can be
+  # rolled into one daily digest with a short urgent list. It is independent of
+  # the QuailSync server: no depends_on, and nothing here needs it to be up.
+  # UI on port 8123 (host networking, same as the other services). Reach it over
+  # Tailscale; it is not exposed through the Funnel.
+  # Config lives outside the repo so `git reset --hard` deploys never touch it.
+  # Docker creates the directory on first start. See docs/HOME_HUB.md.
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    network_mode: host
+    volumes:
+      - /home/gwetherholt/homeassistant:/config
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      - TZ=America/Los_Angeles
+    restart: always
+
 volumes:
   prometheus_data:
   grafana_data:
